@@ -16,6 +16,7 @@ interface ProductGridProps {
   onUpdateCartQuantity: (productId: string, quantity: number) => void;
   onOpenProductDetail: (product: Product) => void;
   onResetFilters: () => void;
+  onUiInteraction?: (action: string, target: string, component?: string) => void;
 }
 
 interface HorizontalProductRailProps {
@@ -27,6 +28,7 @@ interface HorizontalProductRailProps {
   onAddToCart: (product: Product) => void;
   onUpdateCartQuantity: (productId: string, quantity: number) => void;
   onOpenProductDetail: (product: Product) => void;
+  onUiInteraction?: (action: string, target: string, component?: string) => void;
 }
 
 const HorizontalProductRail: React.FC<HorizontalProductRailProps> = ({
@@ -38,10 +40,16 @@ const HorizontalProductRail: React.FC<HorizontalProductRailProps> = ({
   onAddToCart,
   onUpdateCartQuantity,
   onOpenProductDetail,
+  onUiInteraction,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const handleScroll = (direction: 'left' | 'right') => {
+    onUiInteraction?.(
+      'SCROLL_PRODUCT_RAIL',
+      `${direction === 'left' ? 'เลื่อนซ้าย' : 'เลื่อนขวา'}: ${title}`,
+      'ProductGrid.tsx'
+    );
     if (!scrollRef.current) return;
     const scrollAmount = direction === 'left' ? -460 : 460;
     scrollRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
@@ -114,6 +122,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
   onUpdateCartQuantity,
   onOpenProductDetail,
   onResetFilters,
+  onUiInteraction,
 }) => {
   const getCartQuantity = (productId: string) => {
     const item = cart.find((c) => c.productId === productId);
@@ -154,6 +163,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
         onAddToCart={onAddToCart}
         onUpdateCartQuantity={onUpdateCartQuantity}
         onOpenProductDetail={onOpenProductDetail}
+        onUiInteraction={onUiInteraction}
       />
 
       {hotDealItems.length >= 3 && products.length > 5 && (
@@ -166,6 +176,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
           onAddToCart={onAddToCart}
           onUpdateCartQuantity={onUpdateCartQuantity}
           onOpenProductDetail={onOpenProductDetail}
+          onUiInteraction={onUiInteraction}
         />
       )}
     </div>

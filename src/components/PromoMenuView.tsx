@@ -30,6 +30,7 @@ interface PromoMenuViewProps {
   onOpenProductDetail: (product: Product) => void;
   onApplyProductPromoOffer: (product: Product, offer: ProductPromoOffer) => void;
   onBackToShop: () => void;
+  onUiInteraction?: (action: string, target: string, component?: string) => void;
 }
 
 export const PromoMenuView: React.FC<PromoMenuViewProps> = ({
@@ -44,6 +45,7 @@ export const PromoMenuView: React.FC<PromoMenuViewProps> = ({
   onOpenProductDetail,
   onApplyProductPromoOffer,
   onBackToShop,
+  onUiInteraction,
 }) => {
   const [promoTab, setPromoTab] = useState<
     'all' | 'bundles' | 'flash' | 'mstamp' | 'multibuy'
@@ -51,6 +53,11 @@ export const PromoMenuView: React.FC<PromoMenuViewProps> = ({
   const bundleRailRef = useRef<HTMLDivElement>(null);
 
   const scrollBundles = (dir: 'left' | 'right') => {
+    onUiInteraction?.(
+      'SCROLL_PROMO_BUNDLES',
+      dir === 'left' ? 'เลื่อนชุดเซ็ตโปรซ้าย' : 'เลื่อนชุดเซ็ตโปรขวา',
+      'PromoMenuView.tsx'
+    );
     if (!bundleRailRef.current) return;
     bundleRailRef.current.scrollBy({
       left: dir === 'left' ? -380 : 380,
@@ -164,7 +171,14 @@ export const PromoMenuView: React.FC<PromoMenuViewProps> = ({
           <button
             key={tab.id}
             type="button"
-            onClick={() => setPromoTab(tab.id as any)}
+            onClick={() => {
+              setPromoTab(tab.id as any);
+              onUiInteraction?.(
+                'SWITCH_PROMO_TAB',
+                `แท็บโปรโมชั่น: ${tab.label}`,
+                'PromoMenuView.tsx'
+              );
+            }}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
               promoTab === tab.id
                 ? 'bg-[#EE3124] text-white shadow-2xs'
@@ -323,7 +337,11 @@ export const PromoMenuView: React.FC<PromoMenuViewProps> = ({
           onAddToCart={onAddToCart}
           onUpdateCartQuantity={onUpdateCartQuantity}
           onOpenProductDetail={onOpenProductDetail}
-          onResetFilters={() => setPromoTab('all')}
+          onResetFilters={() => {
+            setPromoTab('all');
+            onUiInteraction?.('RESET_PROMO_FILTER', 'รีเซ็ตตัวกรองโปรทั้งหมด', 'PromoMenuView.tsx');
+          }}
+          onUiInteraction={onUiInteraction}
         />
       </div>
     </div>

@@ -1,10 +1,64 @@
 @import "tailwindcss";
 
+:root {
+  /* UI/UX Pro Max Design System Tokens (design-system/7-delivery/tokens.css) */
+  --color-primary: #059669;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #10B981;
+  --color-on-secondary: #0F172A;
+  --color-accent: #EA580C;
+  --color-on-accent: #FFFFFF;
+  --color-background: #F6F8F7;
+  --color-foreground: #064E3B;
+  --color-card: #FFFFFF;
+  --color-card-foreground: #064E3B;
+  --color-muted: #E8F1F3;
+  --color-muted-foreground: #475569;
+  --color-border: #A7F3D0;
+  --color-destructive: #DC2626;
+  --color-on-destructive: #FFFFFF;
+  --color-ring: #059669;
+  --font-heading: 'Rubik', 'Prompt', sans-serif;
+  --font-body: 'Nunito Sans', 'Prompt', sans-serif;
+
+  /* Spacing & Shadow Tokens */
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2rem;
+  --space-2xl: 3rem;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.07);
+  --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.1);
+}
+
 @layer base {
   body {
-    font-family: 'Plus Jakarta Sans', 'Prompt', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #F6F6F3;
+    font-family: var(--font-body);
+    background-color: var(--color-background);
     color: #0F172A;
+    line-height: 1.5;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-heading);
+  }
+
+  button,
+  [role="button"],
+  select,
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
   }
 }
 
@@ -20,19 +74,21 @@
 }
 
 [data-enter] {
-  animation: heroEnter 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: heroEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .taste-card {
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease;
+  box-shadow: var(--shadow-sm);
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease;
 }
 
 .taste-card:hover {
   transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
 }
 
 .taste-photo {
-  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .group:hover .taste-photo {
@@ -40,7 +96,7 @@
 }
 
 .taste-btn {
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, opacity 180ms ease;
 }
 
 .taste-btn:hover:not(:disabled) {

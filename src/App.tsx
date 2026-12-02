@@ -7,7 +7,7 @@
  * 4. Dedicated Promotional Products Menu (เมนูแยกสำหรับสินค้าโปรโมชั่นและชุดเซ็ตสุดคุ้ม)
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Navbar } from './components/Navbar.tsx';
 import { HeroBanner } from './components/HeroBanner.tsx';
 import { PromoShowcase } from './components/PromoShowcase.tsx';
@@ -20,6 +20,20 @@ import { CartDrawer } from './components/CartDrawer.tsx';
 import { InventoryDashboard } from './components/InventoryDashboard.tsx';
 import { OrderHistoryModal } from './components/OrderHistoryModal.tsx';
 import { AuditComparisonModal } from './components/AuditComparisonModal.tsx';
+import { RestApiInspectorView } from './components/RestApiInspectorView.tsx';
+import {
+  AuthRole,
+  HttpMethod,
+  RestApiDbState,
+  RestApiTrafficLog,
+  createInitialRestApiDb,
+  executeRestApiRequest,
+} from './utils/restApiEngine.ts';
+import {
+  buildSeededApiProducts,
+  findApiProductIdForStorefront,
+  syncStorefrontFromApiDb,
+} from './utils/productSync.ts';
 
 import {
   INITIAL_BRANCHES,
@@ -57,9 +71,13 @@ import {
 } from 'lucide-react';
 
 export default function App() {
-  // Master Datasets (Branches now stateful for live order count & auto-lock)
+  // Master Datasets (Branches & Products stateful for live DB <-> Storefront sync & auto-lock)
   const [branches, setBranches] = useState<Branch[]>(INITIAL_BRANCHES);
-  const [products] = useState<Product[]>(INITIAL_PRODUCTS);
+  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
+  const catalogById = useMemo(
+    () => Object.fromEntries(INITIAL_PRODUCTS.map((p) => [p.id, p])),
+    []
+  );
   const [branchStocks, setBranchStocks] =
     useState<Record<string, BranchStock>>(INITIAL_BRANCH_STOCKS);
   const [savedAddresses, setSavedAddresses] = useState<DeliveryAddress[]>(
@@ -78,6 +96,11 @@ export default function App() {
     );
     return match.branch.id;
   });
+
+  const branchStocksRef = useRef(branchStocks);
+  branchStocksRef.current = branchStocks;
+  const selectedBranchIdRef = useRef(selectedBranchId);
+  selectedBranchIdRef.current = selectedBranchId;
 
   const [deliverySchedule, setDeliverySchedule] = useState<DeliverySchedule>({
     mode: 'express',
@@ -132,6 +155,214 @@ export default function App() {
     },
   ]);
 
+  // Mode Toggle ('storefront' | 'backend_api') & REST API Live Simulator State
+  const [appMode, setAppMode] = useState<'storefront' | 'backend_api'>('storefront');
+  const apiDbRef = useRef<RestApiDbState | null>(null);
+  const logSeqRef = useRef<number>(1);
+
+  if (apiDbRef.current === null) {
+    const initialStockMap =
+      INITIAL_BRANCH_STOCKS[selectedBranchId]?.stock || {};
+    apiDbRef.current = createInitialRestApiDb(
+      buildSeededApiProducts(INITIAL_PRODUCTS, initialStockMap)
+    );
+  }
+
+  const [apiDb, setApiDb] = useState<RestApiDbState>(apiDbRef.current);
+  const [trafficLogs, setTrafficLogs] = useState<RestApiTrafficLog[]>(() => {
+    // Seed initial storefront boot HTTP GET calls (FN #01, FN #04, FN #07, FN #02)
+    let db = apiDbRef.current!;
+    const bootRequests: Array<{
+      method: HttpMethod;
+      url: string;
+      authRole: AuthRole;
+      sourceUi: string;
+      latencyMs: number;
+    }> = [
+      { method: 'GET', url: '/api/categories', authRole: 'none', sourceUi: 'CategoryBar.tsx (Boot)', latencyMs: 14 },
+      { method: 'GET', url: '/api/promotions', authRole: 'none', sourceUi: 'HeroBanner.tsx (Boot)', latencyMs: 18 },
+      { method: 'GET', url: '/api/branches/nearby?lat=13.8621&lng=100.5144', authRole: 'none', sourceUi: 'Navbar.tsx (Boot)', latencyMs: 22 },
+      { method: 'GET', url: '/api/products?inStock=true', authRole: 'none', sourceUi: 'ProductGrid.tsx (Boot)', latencyMs: 26 },
+    ];
+    const initialLogs: RestApiTrafficLog[] = [];
+    const ts = new Date().toLocaleTimeString('th-TH', { hour12: false });
+
+    bootRequests.forEach((req) => {
+      const { nextDb, response } = executeRestApiRequest(db, req);
+      db = nextDb;
+      const seq = logSeqRef.current++;
+      initialLogs.unshift({
+        id: `api-log-${seq}`,
+        seq,
+        timestamp: ts,
+        sourceUi: req.sourceUi,
+        fnCode: response.fnCode,
+        fnTitle: response.fnTitle,
+        subsystem: response.subsystem,
+        method: req.method,
+        url: req.url,
+        statusCode: response.statusCode,
+        statusText: response.statusText,
+        latencyMs: req.latencyMs,
+        authRole: req.authRole,
+        requestHeaders: { Accept: 'application/json' },
+        requestBody: null,
+        responseBody: response.body,
+        tierTrace: response.tierTrace,
+      });
+    });
+
+    apiDbRef.current = db;
+    return initialLogs;
+  });
+
+  const syncStorefrontWithApiProducts = (
+    nextApiProducts: RestApiDbState['products'],
+    targetBranchId = selectedBranchIdRef.current
+  ) => {
+    const targetStock = branchStocksRef.current[targetBranchId] || {
+      branchId: targetBranchId,
+      stock: {},
+    };
+    const synced = syncStorefrontFromApiDb(
+      nextApiProducts,
+      catalogById,
+      targetStock
+    );
+    const nextBranchStocks = {
+      ...branchStocksRef.current,
+      [targetBranchId]: synced.branchStock,
+    };
+    branchStocksRef.current = nextBranchStocks;
+    setBranchStocks(nextBranchStocks);
+    setProducts(synced.products);
+
+    const validIds = new Set(synced.products.map((p) => p.id));
+    setCart((prev) => prev.filter((item) => validIds.has(item.productId)));
+    setSelectedProductForModal((prev) => {
+      if (!prev) return null;
+      return synced.products.find((p) => p.id === prev.id) || null;
+    });
+    return synced;
+  };
+
+  const syncApiDbStockToBranch = (
+    targetBranchId: string,
+    stocksSnapshot = branchStocksRef.current
+  ) => {
+    const currentDb = apiDbRef.current || apiDb;
+    const branchMap = stocksSnapshot[targetBranchId]?.stock || {};
+    const updatedProducts = currentDb.products.map((p) => {
+      const sfId = p.storefrontId || `prod-db-${p.id}`;
+      const qty = Math.max(0, branchMap[sfId] ?? 0);
+      return {
+        ...p,
+        stock: qty,
+        inStock: qty > 0,
+      };
+    });
+    const nextDb = {
+      ...currentDb,
+      products: updatedProducts,
+    };
+    apiDbRef.current = nextDb;
+    setApiDb(nextDb);
+  };
+
+  const dispatchRestApiCall = (req: {
+    method: HttpMethod;
+    url: string;
+    authRole?: AuthRole;
+    body?: Record<string, unknown> | null;
+    sourceUi?: string;
+    skipStorefrontSync?: boolean;
+  }): RestApiTrafficLog => {
+    const authRole = req.authRole ?? 'none';
+    const current = apiDbRef.current || apiDb;
+    const { nextDb, response } = executeRestApiRequest(current, {
+      ...req,
+      authRole,
+    });
+    apiDbRef.current = nextDb;
+    setApiDb(nextDb);
+
+    if (
+      !req.skipStorefrontSync &&
+      JSON.stringify(nextDb.products) !== JSON.stringify(current.products)
+    ) {
+      const synced = syncStorefrontWithApiProducts(nextDb.products);
+      if (
+        req.sourceUi === 'Server DB Manager' ||
+        req.sourceUi?.startsWith('Quick Preset') ||
+        req.sourceUi?.startsWith('REST API Simulator') ||
+        req.sourceUi?.startsWith('Function Matrix')
+      ) {
+        if (req.method === 'POST' && response.statusCode === 201) {
+          showToast(
+            `เพิ่มสินค้าลงฐานข้อมูลแล้ว — แสดงบนหน้าเว็บ (${synced.products.length} รายการ)`
+          );
+        } else if (
+          (req.method === 'PUT' || req.method === 'PATCH') &&
+          response.statusCode === 200
+        ) {
+          showToast('แก้ไขข้อมูลสินค้าในฐานข้อมูลแล้ว — หน้าเว็บอัปเดตเรียบร้อย');
+        } else if (req.method === 'DELETE' && response.statusCode === 200) {
+          showToast(
+            `ลบสินค้าออกจากฐานข้อมูลแล้ว — คงเหลือหน้าเว็บ ${synced.products.length} รายการ`
+          );
+        }
+      }
+    }
+
+    const seq = logSeqRef.current++;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (req.method !== 'GET' && req.method !== 'DELETE') {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (authRole === 'user') {
+      headers['Authorization'] = 'Bearer <user_token>';
+    } else if (authRole === 'staff') {
+      headers['Authorization'] = 'Bearer <staff_token>';
+    }
+
+    const logEntry: RestApiTrafficLog = {
+      id: `api-log-${Date.now()}-${seq}`,
+      seq,
+      timestamp: new Date().toLocaleTimeString('th-TH', { hour12: false }),
+      sourceUi: req.sourceUi || 'Storefront UI',
+      fnCode: response.fnCode,
+      fnTitle: response.fnTitle,
+      subsystem: response.subsystem,
+      method: req.method,
+      url: req.url,
+      statusCode: response.statusCode,
+      statusText: response.statusText,
+      latencyMs: 12 + ((seq * 7) % 34),
+      authRole,
+      requestHeaders: headers,
+      requestBody: req.body ?? null,
+      responseBody: response.body,
+      tierTrace: response.tierTrace,
+    };
+
+    setTrafficLogs((prev) => [logEntry, ...prev].slice(0, 80));
+    return logEntry;
+  };
+
+  const logUiInteraction = (
+    action: string,
+    target: string,
+    component = 'StorefrontUI'
+  ) => {
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/ui/events',
+      authRole: 'none',
+      body: { action, target },
+      sourceUi: component,
+    });
+  };
+
   // Views & Modals ('promotions' added for Dedicated Promo Menu)
   const [activeView, setActiveView] = useState<
     'shop' | 'promotions' | 'inventory' | 'orders' | 'audit'
@@ -148,6 +379,25 @@ export default function App() {
   const [inStockOnly, setInStockOnly] = useState<boolean>(false);
   const [dealsOnly, setDealsOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc'>('popular');
+
+  // Debounced search query logging (avoids per-keystroke flood while capturing every real search)
+  const searchMountedRef = useRef(false);
+  useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const q = searchQuery.trim();
+      dispatchRestApiCall({
+        method: 'GET',
+        url: q ? `/api/products?search=${encodeURIComponent(q)}` : '/api/products',
+        authRole: 'none',
+        sourceUi: 'CategoryBar.tsx',
+      });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   // Flash Toast Feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -238,24 +488,54 @@ export default function App() {
 
   // Branch Order Load & Lock Simulator Handlers
   const handleAdjustBranchOrders = (branchId: string, delta: number) => {
-    setBranches((prev) =>
-      prev.map((b) =>
-        b.id === branchId
-          ? { ...b, activeOrders: Math.max(0, (b.activeOrders ?? 0) + delta) }
-          : b
-      )
+    const nextBranches = branches.map((b) =>
+      b.id === branchId
+        ? { ...b, activeOrders: Math.max(0, (b.activeOrders ?? 0) + delta) }
+        : b
     );
+    setBranches(nextBranches);
+
+    const updatedBranch = nextBranches.find((b) => b.id === branchId);
+    const lockInfo = evaluateBranchLockStatus(nextBranches).evaluations[branchId];
+    dispatchRestApiCall({
+      method: 'PATCH',
+      url: `/api/branches/${branchId}/orders`,
+      authRole: 'staff',
+      body: {
+        branchName: updatedBranch?.name,
+        delta,
+        activeOrders: updatedBranch?.activeOrders ?? 0,
+        isLocked: lockInfo?.isLocked ?? false,
+        statusBadge: lockInfo?.statusBadge,
+      },
+      sourceUi: 'BranchQueueControl',
+    });
   };
 
   const handleSetBranchOrders = (branchId: string, ordersCount: number) => {
-    setBranches((prev) =>
-      prev.map((b) =>
-        b.id === branchId ? { ...b, activeOrders: Math.max(0, ordersCount) } : b
-      )
+    const clamped = Math.max(0, ordersCount);
+    const nextBranches = branches.map((b) =>
+      b.id === branchId ? { ...b, activeOrders: clamped } : b
     );
-    const targetBranch = branches.find((b) => b.id === branchId);
+    setBranches(nextBranches);
+    const targetBranch = nextBranches.find((b) => b.id === branchId);
+    const lockInfo = evaluateBranchLockStatus(nextBranches).evaluations[branchId];
+
+    dispatchRestApiCall({
+      method: 'PATCH',
+      url: `/api/branches/${branchId}/orders`,
+      authRole: 'staff',
+      body: {
+        branchName: targetBranch?.name,
+        activeOrders: clamped,
+        isLocked: lockInfo?.isLocked ?? false,
+        statusBadge: lockInfo?.statusBadge,
+      },
+      sourceUi: 'BranchQueueControl',
+    });
+
     showToast(
-      `อัปเดตยอดออเดอร์ ${targetBranch?.name || 'สาขา'} เป็น ${ordersCount} Order`
+      `อัปเดตยอดออเดอร์ ${targetBranch?.name || 'สาขา'} เป็น ${clamped} Order`
     );
   };
 
@@ -278,9 +558,23 @@ export default function App() {
       currentAddress.lat,
       currentAddress.lng
     );
+    selectedBranchIdRef.current = best.branch.id;
     setSelectedBranchId(best.branch.id);
+    syncApiDbStockToBranch(best.branch.id);
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/branches/scenarios',
+      authRole: 'staff',
+      body: {
+        scenarioTitle,
+        ordersByBranchId,
+        routedBranchId: best.branch.id,
+        routedBranchName: best.branch.name,
+      },
+      sourceUi: 'BranchQueueControl',
+    });
     showToast(
-      `⚡ จำลอง "${scenarioTitle}" สำเร็จ → ระบบเลือก ${best.branch.name} ที่เปิดรับออเดอร์`
+      `จำลอง "${scenarioTitle}" สำเร็จ → ระบบเลือก ${best.branch.name} ที่เปิดรับออเดอร์`
     );
   };
 
@@ -290,7 +584,19 @@ export default function App() {
       currentAddress.lat,
       currentAddress.lng
     );
+    selectedBranchIdRef.current = best.branch.id;
     setSelectedBranchId(best.branch.id);
+    syncApiDbStockToBranch(best.branch.id);
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/branches/scenarios',
+      authRole: 'staff',
+      body: {
+        scenarioTitle: `สลับไปยัง ${best.branch.name}`,
+        routedBranchId: best.branch.id,
+      },
+      sourceUi: 'BranchQueueControl',
+    });
     showToast(`สลับไปยัง "${best.branch.name}" ที่เปิดรับออเดอร์เรียบร้อย`);
   };
 
@@ -305,8 +611,18 @@ export default function App() {
     }
     setActiveCouponCode(code);
     setCouponDiscount(discountAmount);
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/promotions/validate',
+      authRole: 'none',
+      body: {
+        promoCode: code === 'FRESH30' || code === 'ALLCAFE10' ? code : 'FRESH30',
+        subtotal: Math.max(100, cartTotals.subtotal),
+      },
+      sourceUi: 'PromoShowcase.tsx',
+    });
     showToast(
-      `🎟️ เก็บและใช้คูปอง "${code}" ลด ฿${discountAmount} (${title}) ในตะกร้าแล้ว!`
+      `เก็บและใช้คูปอง "${code}" ลด ฿${discountAmount} (${title}) ในตะกร้าแล้ว!`
     );
   };
 
@@ -317,6 +633,19 @@ export default function App() {
 
     const availMain = currentStock.stock[slide.productId] ?? 0;
     if (availMain <= 0) {
+      dispatchRestApiCall({
+        method: 'POST',
+        url: '/api/cart/items',
+        authRole: 'user',
+        body: {
+          productId: mainProd.id,
+          productName: mainProd.name,
+          quantity: 1,
+          unitPrice: mainProd.price,
+          availableStock: 0,
+        },
+        sourceUi: 'HeroBanner.tsx',
+      });
       showToast(`ขออภัย "${mainProd.name}" สินค้าหมดที่สาขานี้`);
       return;
     }
@@ -342,6 +671,20 @@ export default function App() {
       return next;
     });
 
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/cart/items',
+      authRole: 'user',
+      body: {
+        productId: mainProd.id,
+        productName: mainProd.name,
+        quantity: 1,
+        unitPrice: slide.promoPrice,
+        availableStock: availMain,
+      },
+      sourceUi: 'HeroBanner.tsx',
+    });
+
     if (slide.couponCode && slide.extraDiscount > 0) {
       if (!claimedCoupons.includes(slide.couponCode)) {
         setClaimedCoupons((prev) => [...prev, slide.couponCode!]);
@@ -351,7 +694,7 @@ export default function App() {
     }
 
     showToast(
-      `🛒 เพิ่มโปรโมชั่น "${slide.title}" ลงตะกร้าพร้อมใช้ส่วนลดเรียบร้อย!`
+      `เพิ่มโปรโมชั่น "${slide.title}" ลงตะกร้าพร้อมใช้ส่วนลดเรียบร้อย`
     );
   };
 
@@ -364,6 +707,19 @@ export default function App() {
     const availMain = currentStock.stock[product.id] ?? 0;
 
     if (availMain < reqQty) {
+      dispatchRestApiCall({
+        method: 'POST',
+        url: '/api/cart/items',
+        authRole: 'user',
+        body: {
+          productId: product.id,
+          productName: product.name,
+          quantity: reqQty,
+          unitPrice: product.price,
+          availableStock: availMain,
+        },
+        sourceUi: 'ProductDetailModal.tsx',
+      });
       showToast(
         `ขออภัย สต๊อก "${product.name}" มีเพียง ${availMain} ชิ้น ไม่พอสำหรับโปรนี้`
       );
@@ -392,6 +748,20 @@ export default function App() {
       return next;
     });
 
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/cart/items',
+      authRole: 'user',
+      body: {
+        productId: product.id,
+        productName: `${product.name} (${offer.title})`,
+        quantity: reqQty,
+        unitPrice: product.price,
+        availableStock: availMain,
+      },
+      sourceUi: 'ProductPromoOffer',
+    });
+
     if (offer.couponCode && offer.extraDiscount > 0) {
       if (!claimedCoupons.includes(offer.couponCode)) {
         setClaimedCoupons((prev) => [...prev, offer.couponCode!]);
@@ -401,7 +771,7 @@ export default function App() {
     }
 
     showToast(
-      `🔥 เลือกซื้อตามโปร "${offer.title}" สำเร็จ! (ลดเพิ่ม ฿${offer.extraDiscount})`
+      `เลือกซื้อตามโปร "${offer.title}" สำเร็จ (ลดเพิ่ม ฿${offer.extraDiscount})`
     );
   };
 
@@ -409,19 +779,48 @@ export default function App() {
   const handleAddToCart = (product: Product) => {
     const available = currentStock.stock[product.id] ?? 0;
     if (available <= 0) {
+      dispatchRestApiCall({
+        method: 'POST',
+        url: '/api/cart/items',
+        authRole: 'user',
+        body: {
+          productId: product.id,
+          productName: product.name,
+          quantity: 1,
+          unitPrice: product.price,
+          availableStock: 0,
+        },
+        sourceUi: 'ProductCard.tsx',
+      });
       showToast(`ขออภัย "${product.name}" สินค้าหมดที่สาขานี้`);
       return;
     }
 
+    const existing = cart.find((item) => item.productId === product.id);
+    if (existing && existing.quantity >= available) {
+      dispatchRestApiCall({
+        method: 'POST',
+        url: '/api/cart/items',
+        authRole: 'user',
+        body: {
+          productId: product.id,
+          productName: product.name,
+          quantity: 1,
+          unitPrice: product.price,
+          availableStock: available,
+        },
+        sourceUi: 'ProductCard.tsx',
+      });
+      showToast(
+        `สินค้า "${product.name}" ถึงจำนวนสูงสุดในสต๊อกแล้ว (${available} ชิ้น)`
+      );
+      return;
+    }
+
     setCart((prev) => {
-      const existing = prev.find((item) => item.productId === product.id);
-      if (existing) {
-        if (existing.quantity >= available) {
-          showToast(
-            `สินค้า "${product.name}" ถึงจำนวนสูงสุดในสต๊อกแล้ว (${available} ชิ้น)`
-          );
-          return prev;
-        }
+      const cur = prev.find((item) => item.productId === product.id);
+      if (cur) {
+        if (cur.quantity >= available) return prev;
         return prev.map((item) =>
           item.productId === product.id
             ? { ...item, quantity: item.quantity + 1 }
@@ -431,17 +830,53 @@ export default function App() {
       return [...prev, { productId: product.id, quantity: 1 }];
     });
 
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/cart/items',
+      authRole: 'user',
+      body: {
+        productId: product.id,
+        productName: product.name,
+        quantity: 1,
+        unitPrice: product.price,
+        availableStock: available,
+      },
+      sourceUi: 'ProductCard.tsx',
+    });
+
     showToast(`เพิ่ม "${product.name}" ลงในตะกร้าแล้ว (สต๊อกสาขา: ${available} ชิ้น)`);
   };
 
   const handleUpdateCartQuantity = (productId: string, quantity: number) => {
+    const prod = productsMap[productId];
+    const prodName = prod?.name || productId;
+
     if (quantity <= 0) {
       setCart((prev) => prev.filter((item) => item.productId !== productId));
+      dispatchRestApiCall({
+        method: 'DELETE',
+        url: `/api/cart/items/${encodeURIComponent(productId)}`,
+        authRole: 'user',
+        body: { productName: prodName },
+        sourceUi: 'CartDrawer.tsx',
+      });
+      showToast(`ลบ "${prodName}" ออกจากตะกร้าแล้ว`);
       return;
     }
 
     const available = currentStock.stock[productId] ?? 0;
     if (quantity > available) {
+      dispatchRestApiCall({
+        method: 'PATCH',
+        url: `/api/cart/items/${encodeURIComponent(productId)}`,
+        authRole: 'user',
+        body: {
+          productName: prodName,
+          quantity,
+          availableStock: available,
+        },
+        sourceUi: 'CartDrawer.tsx',
+      });
       showToast(`มีสินค้าในสต๊อกสาขาเพียง ${available} ชิ้น`);
       return;
     }
@@ -449,10 +884,30 @@ export default function App() {
     setCart((prev) =>
       prev.map((item) => (item.productId === productId ? { ...item, quantity } : item))
     );
+
+    dispatchRestApiCall({
+      method: 'PATCH',
+      url: `/api/cart/items/${encodeURIComponent(productId)}`,
+      authRole: 'user',
+      body: {
+        productName: prodName,
+        quantity,
+        unitPrice: prod?.price ?? 0,
+        availableStock: available,
+      },
+      sourceUi: 'CartDrawer.tsx',
+    });
   };
 
   const handleClearCart = () => {
     setCart([]);
+    dispatchRestApiCall({
+      method: 'DELETE',
+      url: '/api/cart',
+      authRole: 'user',
+      sourceUi: 'CartDrawer.tsx',
+    });
+    showToast('ล้างสินค้าทั้งหมดในตะกร้าแล้ว');
   };
 
   // CHECKOUT & AUTOMATIC REAL-TIME STOCK DEDUCTION + BRANCH ORDER LOAD BALANCING
@@ -470,6 +925,7 @@ export default function App() {
           currentAddress.lng
         );
         targetBranch = routed.branch;
+        selectedBranchIdRef.current = targetBranch.id;
         setSelectedBranchId(targetBranch.id);
       }
 
@@ -480,10 +936,13 @@ export default function App() {
 
       const deductionResult = deductStock(targetStock, cart);
 
-      setBranchStocks((prev) => ({
-        ...prev,
+      const nextBranchStocks = {
+        ...branchStocksRef.current,
         [targetBranch.id]: deductionResult.updatedStock,
-      }));
+      };
+      branchStocksRef.current = nextBranchStocks;
+      setBranchStocks(nextBranchStocks);
+      syncApiDbStockToBranch(targetBranch.id, nextBranchStocks);
 
       // Increment activeOrders on the fulfilling branch (+1 order)
       setBranches((prev) =>
@@ -618,14 +1077,50 @@ export default function App() {
       );
       setAllMemberPoints((prev) => prev + Math.floor(finalTotals.total / 10));
 
+      const primaryCartItem = cart[0];
+      const primaryDbId = primaryCartItem
+        ? findApiProductIdForStorefront(
+            primaryCartItem.productId,
+            (apiDbRef.current || apiDb).products
+          ) ?? 1
+        : 1;
+      // Restore primary item's pre-deduction stock on DB before executing POST /api/orders transaction
+      // so POST /api/orders succeeds (201) and leaves DB stock aligned with deductionResult
+      if (apiDbRef.current && primaryCartItem) {
+        const preStock =
+          (deductionResult.updatedStock.stock[primaryCartItem.productId] ?? 0) +
+          primaryCartItem.quantity;
+        apiDbRef.current = {
+          ...apiDbRef.current,
+          products: apiDbRef.current.products.map((p) =>
+            p.id === primaryDbId
+              ? { ...p, stock: preStock, inStock: preStock > 0 }
+              : p
+          ),
+        };
+      }
+
       setCart([]);
       setIsCartDrawerOpen(false);
+      dispatchRestApiCall({
+        method: 'POST',
+        url: '/api/orders',
+        authRole: 'user',
+        body: {
+          branchId: targetBranch.id,
+          productId: primaryDbId,
+          quantity: primaryCartItem?.quantity ?? 1,
+          promoCode: activeCouponCode || null,
+        },
+        sourceUi: 'CartDrawer.tsx',
+        skipStorefrontSync: true,
+      });
       showToast(
-        `🎉 ออเดอร์ #${orderNumber} ยืนยันแล้วที่ ${targetBranch.name}! กำลังเปิดหน้าติดตามไรเดอร์สด`
+        `ออเดอร์ #${orderNumber} ยืนยันแล้วที่ ${targetBranch.name} กำลังเปิดหน้าติดตามไรเดอร์สด`
       );
       setActiveView('orders');
     } catch (err: any) {
-      showToast(`❌ ไม่สามารถตัดสต๊อกได้: ${err.message}`);
+      showToast(`ไม่สามารถตัดสต๊อกได้: ${err.message}`);
     }
   };
 
@@ -662,7 +1157,14 @@ export default function App() {
         };
       })
     );
-    showToast('🛵 อัปเดตสถานะการจัดส่งและตำแหน่งไรเดอร์เรียบร้อย!');
+    dispatchRestApiCall({
+      method: 'PATCH',
+      url: `/api/orders/${encodeURIComponent(orderId)}/tracking`,
+      authRole: 'user',
+      body: { action: 'advance_step' },
+      sourceUi: 'OrderHistoryModal.tsx',
+    });
+    showToast('อัปเดตสถานะการจัดส่งและตำแหน่งไรเดอร์เรียบร้อย');
   };
 
   const handleResetOrderTracking = (orderId: string) => {
@@ -681,6 +1183,13 @@ export default function App() {
         };
       })
     );
+    dispatchRestApiCall({
+      method: 'PATCH',
+      url: `/api/orders/${encodeURIComponent(orderId)}/tracking`,
+      authRole: 'user',
+      body: { action: 'reset_tracking' },
+      sourceUi: 'OrderHistoryModal.tsx',
+    });
     showToast('รีเซ็ตสถานะการจำลองไรเดอร์กลับไปที่ขั้นตอนเตรียมสินค้า');
   };
 
@@ -690,8 +1199,8 @@ export default function App() {
     const current = bStock.stock[productId] ?? 0;
     const nextQty = Math.max(0, current + delta);
 
-    setBranchStocks((prev) => ({
-      ...prev,
+    const nextBranchStocks = {
+      ...branchStocksRef.current,
       [branchId]: {
         ...bStock,
         stock: {
@@ -699,7 +1208,9 @@ export default function App() {
           [productId]: nextQty,
         },
       },
-    }));
+    };
+    branchStocksRef.current = nextBranchStocks;
+    setBranchStocks(nextBranchStocks);
 
     const timeStr = new Date().toLocaleTimeString('th-TH', { hour12: false });
     setStockLogs((prev) => [
@@ -715,21 +1226,39 @@ export default function App() {
       ...prev,
     ]);
 
+    const dbId = findApiProductIdForStorefront(
+      productId,
+      (apiDbRef.current || apiDb).products
+    );
+    if (dbId !== null) {
+      dispatchRestApiCall({
+        method: 'PATCH',
+        url: `/api/products/${dbId}`,
+        authRole: 'staff',
+        body: { stock: nextQty },
+        sourceUi: 'InventoryDashboard.tsx',
+        skipStorefrontSync: true,
+      });
+    }
+
     showToast(`อัปเดตสต๊อก ${productsMap[productId]?.name}: ${nextQty} ชิ้น`);
   };
 
   const handleSetStock = (branchId: string, productId: string, quantity: number) => {
     const bStock = branchStocks[branchId] || { branchId, stock: {} };
-    setBranchStocks((prev) => ({
-      ...prev,
+    const clampedQty = Math.max(0, quantity);
+    const nextBranchStocks = {
+      ...branchStocksRef.current,
       [branchId]: {
         ...bStock,
         stock: {
           ...bStock.stock,
-          [productId]: quantity,
+          [productId]: clampedQty,
         },
       },
-    }));
+    };
+    branchStocksRef.current = nextBranchStocks;
+    setBranchStocks(nextBranchStocks);
 
     const timeStr = new Date().toLocaleTimeString('th-TH', { hour12: false });
     setStockLogs((prev) => [
@@ -738,19 +1267,55 @@ export default function App() {
         timestamp: timeStr,
         branchName: branches.find((b) => b.id === branchId)?.name || 'สาขา',
         productName: productsMap[productId]?.name || 'สินค้า',
-        change: quantity - (bStock.stock[productId] ?? 0),
-        remaining: quantity,
-        reason: quantity === 0 ? 'จำลองสินค้าหมด (0 ชิ้น)' : 'ปรับสต๊อกโดยตรง',
+        change: clampedQty - (bStock.stock[productId] ?? 0),
+        remaining: clampedQty,
+        reason: clampedQty === 0 ? 'จำลองสินค้าหมด (0 ชิ้น)' : 'ปรับสต๊อกโดยตรง',
       },
       ...prev,
     ]);
 
-    showToast(`ตั้งค่าสต๊อก ${productsMap[productId]?.name} เป็น ${quantity} ชิ้น`);
+    const dbId = findApiProductIdForStorefront(
+      productId,
+      (apiDbRef.current || apiDb).products
+    );
+    if (dbId !== null) {
+      dispatchRestApiCall({
+        method: 'PATCH',
+        url: `/api/products/${dbId}`,
+        authRole: 'staff',
+        body: { stock: clampedQty },
+        sourceUi: 'InventoryDashboard.tsx',
+        skipStorefrontSync: true,
+      });
+    }
+
+    showToast(`ตั้งค่าสต๊อก ${productsMap[productId]?.name} เป็น ${clampedQty} ชิ้น`);
   };
 
   const handleResetAllStocks = () => {
+    branchStocksRef.current = INITIAL_BRANCH_STOCKS;
     setBranchStocks(INITIAL_BRANCH_STOCKS);
     setBranches(INITIAL_BRANCHES);
+    setProducts(INITIAL_PRODUCTS);
+    setSelectedProductForModal(null);
+    const seededProducts = buildSeededApiProducts(
+      INITIAL_PRODUCTS,
+      INITIAL_BRANCH_STOCKS[selectedBranchIdRef.current]?.stock || {}
+    );
+    if (apiDbRef.current) {
+      apiDbRef.current = {
+        ...apiDbRef.current,
+        products: seededProducts,
+        nextProductId: seededProducts.length + 1,
+      };
+    }
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/inventory/reset',
+      authRole: 'staff',
+      sourceUi: 'InventoryDashboard.tsx',
+      skipStorefrontSync: true,
+    });
     showToast('รีเซ็ตสต๊อกและยอดออเดอร์ทุกสาขาเป็นค่าเริ่มต้นแล้ว');
   };
 
@@ -758,7 +1323,15 @@ export default function App() {
   const handleSelectAddress = (addr: DeliveryAddress) => {
     setCurrentAddress(addr);
     const routed = findNearestAvailableBranch(branches, addr.lat, addr.lng);
+    selectedBranchIdRef.current = routed.branch.id;
     setSelectedBranchId(routed.branch.id);
+    syncApiDbStockToBranch(routed.branch.id);
+    dispatchRestApiCall({
+      method: 'GET',
+      url: `/api/branches/nearby?lat=${addr.lat.toFixed(4)}&lng=${addr.lng.toFixed(4)}`,
+      authRole: 'none',
+      sourceUi: 'AddressModal.tsx',
+    });
     showToast(`เปลี่ยนจุดส่งเป็น "${addr.label}" (สาขา: ${routed.branch.name})`);
   };
 
@@ -768,6 +1341,20 @@ export default function App() {
         ? prev.map((a) => ({ ...a, isDefault: false }))
         : prev;
       return [addr, ...next];
+    });
+    dispatchRestApiCall({
+      method: 'POST',
+      url: '/api/addresses',
+      authRole: 'user',
+      body: {
+        label: addr.label,
+        detail: `${addr.houseNumber} ${addr.street}`,
+        lat: addr.lat,
+        lng: addr.lng,
+        phone: addr.phone,
+        isDefault: addr.isDefault,
+      },
+      sourceUi: 'AddressModal.tsx',
     });
     showToast(`เพิ่มที่อยู่ "${addr.label}" สำเร็จ`);
   };
@@ -779,6 +1366,20 @@ export default function App() {
     if (currentAddress.id === updated.id) {
       setCurrentAddress(updated);
     }
+    dispatchRestApiCall({
+      method: 'PUT',
+      url: '/api/addresses/1',
+      authRole: 'user',
+      body: {
+        label: updated.label,
+        detail: `${updated.houseNumber} ${updated.street}`,
+        lat: updated.lat,
+        lng: updated.lng,
+        phone: updated.phone,
+        isDefault: updated.isDefault,
+      },
+      sourceUi: 'AddressModal.tsx',
+    });
     showToast(`อัปเดตข้อมูลที่อยู่ "${updated.label}" เรียบร้อย`);
   };
 
@@ -790,6 +1391,12 @@ export default function App() {
       }
       return remaining;
     });
+    dispatchRestApiCall({
+      method: 'DELETE',
+      url: `/api/addresses/${apiDb.addresses[0]?.id ?? 1}`,
+      authRole: 'user',
+      sourceUi: 'AddressModal.tsx',
+    });
     showToast('ลบที่อยู่จัดส่งเรียบร้อยแล้ว');
   };
 
@@ -800,22 +1407,100 @@ export default function App() {
         isDefault: a.id === addressId,
       }))
     );
+    dispatchRestApiCall({
+      method: 'PATCH',
+      url: `/api/addresses/${encodeURIComponent(addressId)}/default`,
+      authRole: 'user',
+      sourceUi: 'AddressModal.tsx',
+    });
     showToast('ตั้งค่าเป็นที่อยู่จัดส่งเริ่มต้นแล้ว');
   };
 
   const handleSelectBranch = (branchId: string) => {
     const evalInfo = branchLockSummary.evaluations[branchId];
     const b = branches.find((branch) => branch.id === branchId);
+    selectedBranchIdRef.current = branchId;
     setSelectedBranchId(branchId);
+    syncApiDbStockToBranch(branchId);
     if (b) {
+      logUiInteraction('SELECT_BRANCH', `เลือกสาขา: ${b.name}`, 'BranchSelector');
       if (evalInfo?.isLocked) {
         showToast(
-          `⚠️ "${b.name}" ถูกล็อคชั่วคราว (${evalInfo.statusBadge}) — ระบบจะสลับไปสาขาที่เปิดรับเมื่อสั่งซื้อ`
+          `"${b.name}" ถูกล็อคชั่วคราว (${evalInfo.statusBadge}) — ระบบจะสลับไปสาขาที่เปิดรับเมื่อสั่งซื้อ`
         );
       } else {
         showToast(`เปลี่ยนสาขาจัดส่งเป็น "${b.name}" สต๊อกเชื่อมโยงทันที`);
       }
     }
+  };
+
+  const handleNavigateView = (
+    v: 'shop' | 'promotions' | 'inventory' | 'orders' | 'audit',
+    sourceUi = 'Navbar.tsx'
+  ) => {
+    if (v === 'audit') {
+      dispatchRestApiCall({
+        method: 'POST',
+        url: '/api/inventory/audits/compare',
+        authRole: 'staff',
+        body: {
+          branchId: '711-NBI-042',
+          countedItems: [
+            { productId: 1, physicalQty: 10 },
+            { productId: 2, physicalQty: 6 },
+          ],
+        },
+        sourceUi: 'AuditComparisonModal.tsx',
+      });
+      setIsAuditModalOpen(true);
+      return;
+    }
+
+    if (v === 'shop') {
+      dispatchRestApiCall({
+        method: 'GET',
+        url: '/api/products',
+        authRole: 'none',
+        sourceUi,
+      });
+    } else if (v === 'orders') {
+      dispatchRestApiCall({
+        method: 'GET',
+        url: '/api/orders',
+        authRole: 'user',
+        sourceUi,
+      });
+    } else if (v === 'inventory') {
+      dispatchRestApiCall({
+        method: 'GET',
+        url: '/api/inventory',
+        authRole: 'staff',
+        sourceUi,
+      });
+    } else if (v === 'promotions') {
+      dispatchRestApiCall({
+        method: 'GET',
+        url: '/api/promotions',
+        authRole: 'none',
+        sourceUi,
+      });
+    }
+    setActiveView(v);
+  };
+
+  const handleOpenProductDetailLogged = (prod: Product, sourceUi = 'ProductGrid.tsx') => {
+    const dbId =
+      findApiProductIdForStorefront(
+        prod.id,
+        (apiDbRef.current || apiDb).products
+      ) ?? 1;
+    dispatchRestApiCall({
+      method: 'GET',
+      url: `/api/products/${dbId}?item=${encodeURIComponent(prod.id)}`,
+      authRole: 'none',
+      sourceUi,
+    });
+    setSelectedProductForModal(prod);
   };
 
   const latestActiveOrder = orders[0];
@@ -838,64 +1523,139 @@ export default function App() {
         allMemberPoints={allMemberPoints}
         mStampCount={mStampCount}
         activeView={activeView}
-        setActiveView={(v) => {
-          if (v === 'audit') {
-            setIsAuditModalOpen(true);
-          } else {
-            setActiveView(v);
-          }
+        setActiveView={(v) => handleNavigateView(v, 'Navbar.tsx')}
+        appMode={appMode}
+        onToggleAppMode={() => {
+          const nextMode = appMode === 'storefront' ? 'backend_api' : 'storefront';
+          logUiInteraction(
+            'SWITCH_MODE',
+            nextMode === 'backend_api'
+              ? 'เปิดโหมดดูหลังบ้าน REST API'
+              : 'สลับกลับโหมดหน้าร้าน 7-Delivery',
+            'Navbar.tsx'
+          );
+          setAppMode(nextMode);
         }}
-        onOpenAddressModal={() => setIsAddressModalOpen(true)}
-        onOpenCartDrawer={() => setIsCartDrawerOpen(true)}
+        apiLogCount={trafficLogs.length}
+        latestApiStatus={trafficLogs[0]?.statusCode}
+        onOpenAddressModal={() => {
+          dispatchRestApiCall({
+            method: 'GET',
+            url: '/api/addresses',
+            authRole: 'user',
+            sourceUi: 'Navbar.tsx',
+          });
+          setIsAddressModalOpen(true);
+        }}
+        onOpenCartDrawer={() => {
+          dispatchRestApiCall({
+            method: 'GET',
+            url: '/api/cart',
+            authRole: 'user',
+            sourceUi: 'Navbar.tsx',
+          });
+          setIsCartDrawerOpen(true);
+        }}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
       />
 
       {/* Live Order Status Strip on Storefront */}
-      {(activeView === 'shop' || activeView === 'promotions') && latestActiveOrder && (
-        <div className="bg-emerald-950 text-white border-b border-emerald-800">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2.5">
-              <span className="px-2 py-0.5 rounded bg-[#F58220] text-white font-extrabold text-[10px] flex items-center gap-1">
-                <Bike className="w-3 h-3" />
-                LIVE TRACKING
-              </span>
-              <span className="font-semibold">
-                ออเดอร์ #{latestActiveOrder.orderNumber}:{' '}
-                <span className="text-emerald-300">
-                  {latestActiveOrder.timeline[latestActiveOrder.currentStepIndex]?.title}
+      {appMode === 'storefront' &&
+        (activeView === 'shop' || activeView === 'promotions') &&
+        latestActiveOrder && (
+          <div className="bg-emerald-950 text-white border-b border-emerald-800">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2.5">
+                <span className="px-2 py-0.5 rounded bg-[#F58220] text-white font-extrabold text-[10px] flex items-center gap-1">
+                  <Bike className="w-3 h-3" />
+                  LIVE TRACKING
                 </span>
-              </span>
-              <span className="hidden md:inline text-slate-300">
-                · ถึงประมาณ {latestActiveOrder.estimatedArrivalTime} (ไรเดอร์เดินทางแล้ว{' '}
-                {latestActiveOrder.riderProgressPercent}%)
-              </span>
-            </div>
+                <span className="font-semibold">
+                  ออเดอร์ #{latestActiveOrder.orderNumber}:{' '}
+                  <span className="text-emerald-300">
+                    {latestActiveOrder.timeline[latestActiveOrder.currentStepIndex]?.title}
+                  </span>
+                </span>
+                <span className="hidden md:inline text-slate-300">
+                  · ถึงประมาณ {latestActiveOrder.estimatedArrivalTime} (ไรเดอร์เดินทางแล้ว{' '}
+                  {latestActiveOrder.riderProgressPercent}%)
+                </span>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setActiveView('orders')}
-              className="text-amber-300 hover:text-amber-200 font-bold flex items-center gap-1"
-            >
-              <span>ดูแผนที่ไรเดอร์สด & เวลาส่ง</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                onClick={() => handleNavigateView('orders', 'LiveTrackingBanner')}
+                className="text-amber-300 hover:text-amber-200 font-bold flex items-center gap-1"
+              >
+                <span>ดูแผนที่ไรเดอร์สด & เวลาส่ง</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Main Content Body */}
       <main id="main-content" className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-6 w-full">
-        {/* VIEW 1: SHOPPING STOREFRONT WITH SLIDE AD BANNER & BRANCH LOCK STATUS */}
-        {activeView === 'shop' && (
+        {/* BACKEND REST API INSPECTOR MODE */}
+        {appMode === 'backend_api' ? (
+          <RestApiInspectorView
+            apiDb={apiDb}
+            trafficLogs={trafficLogs}
+            onExecuteApi={(req) => dispatchRestApiCall(req)}
+            onResetApiDb={() => {
+              branchStocksRef.current = INITIAL_BRANCH_STOCKS;
+              setBranchStocks(INITIAL_BRANCH_STOCKS);
+              setBranches(INITIAL_BRANCHES);
+              setProducts(INITIAL_PRODUCTS);
+              setSelectedProductForModal(null);
+              const fresh = createInitialRestApiDb(
+                buildSeededApiProducts(
+                  INITIAL_PRODUCTS,
+                  INITIAL_BRANCH_STOCKS[selectedBranchIdRef.current]?.stock || {}
+                )
+              );
+              apiDbRef.current = fresh;
+              setApiDb(fresh);
+              showToast('รีเซ็ตฐานข้อมูลจำลองและสินค้าหน้าเว็บเป็นค่าเริ่มต้นแล้ว');
+            }}
+            onClearLogs={() => setTrafficLogs([])}
+            onBackToStorefront={() => {
+              logUiInteraction(
+                'SWITCH_MODE',
+                'กลับหน้าหน้าร้านจาก REST API',
+                'RestApiInspectorView.tsx'
+              );
+              setAppMode('storefront');
+            }}
+          />
+        ) : (
+          <>
+            {/* VIEW 1: SHOPPING STOREFRONT WITH SLIDE AD BANNER & BRANCH LOCK STATUS */}
+            {activeView === 'shop' && (
           <div className="space-y-6">
             {/* Interactive Slide Ad Banner with Direct Add-To-Cart */}
             <HeroBanner
               productsMap={productsMap}
               currentStock={currentStock}
               onAddPromoSlideToCart={handleAddPromoSlideToCart}
-              onOpenPromoMenu={() => setActiveView('promotions')}
-              onOpenProductDetail={(prod) => setSelectedProductForModal(prod)}
+              onOpenPromoMenu={() => handleNavigateView('promotions', 'HeroBanner.tsx')}
+              onOpenProductDetail={(prod) =>
+                handleOpenProductDetailLogged(prod, 'HeroBanner.tsx')
+              }
+              onSlideChange={(slideNumber, direction, title) => {
+                dispatchRestApiCall({
+                  method: 'GET',
+                  url: `/api/promotions/slides/${slideNumber}?dir=${direction}`,
+                  authRole: 'none',
+                  sourceUi: 'HeroBanner.tsx',
+                });
+                logUiInteraction(
+                  'SLIDE_BANNER',
+                  `แบนเนอร์ #${slideNumber}: ${title}`,
+                  'HeroBanner.tsx'
+                );
+              }}
             />
 
             {/* Interactive Manual Branch Order Load & Auto-Lock Control Bar */}
@@ -965,7 +1725,15 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsAddressModalOpen(true)}
+                    onClick={() => {
+                      dispatchRestApiCall({
+                        method: 'GET',
+                        url: '/api/addresses',
+                        authRole: 'user',
+                        sourceUi: 'BranchQueueControl',
+                      });
+                      setIsAddressModalOpen(true);
+                    }}
                     className="taste-btn px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
                   >
                     เปิดแผนที่สาขา
@@ -1146,24 +1914,75 @@ export default function App() {
               onFilterByPromoCategory={(cat) => {
                 if (cat) {
                   setSelectedCategory(cat);
+                  dispatchRestApiCall({
+                    method: 'GET',
+                    url: `/api/products?category=${encodeURIComponent(cat)}`,
+                    authRole: 'none',
+                    sourceUi: 'PromoShowcase.tsx',
+                  });
                 } else {
-                  setActiveView('promotions');
+                  handleNavigateView('promotions', 'PromoShowcase.tsx');
                 }
               }}
+              onUiInteraction={logUiInteraction}
             />
 
             {/* Categories, Search & Filters Bar */}
             <CategoryBar
               selectedCategory={selectedCategory}
-              onSelectCategory={setSelectedCategory}
+              onSelectCategory={(cat) => {
+                setSelectedCategory(cat);
+                const params = new URLSearchParams();
+                if (cat !== 'all') params.set('category', cat);
+                if (inStockOnly) params.set('inStock', 'true');
+                if (dealsOnly) params.set('dealsOnly', 'true');
+                dispatchRestApiCall({
+                  method: 'GET',
+                  url: `/api/products${params.toString() ? `?${params.toString()}` : ''}`,
+                  authRole: 'none',
+                  sourceUi: 'CategoryBar.tsx',
+                });
+              }}
               searchQuery={searchQuery}
               setSearchQuery={setSearchQuery}
               inStockOnly={inStockOnly}
-              setInStockOnly={setInStockOnly}
+              setInStockOnly={(checked) => {
+                setInStockOnly(checked);
+                const params = new URLSearchParams();
+                if (selectedCategory !== 'all') params.set('category', selectedCategory);
+                if (checked) params.set('inStock', 'true');
+                if (dealsOnly) params.set('dealsOnly', 'true');
+                dispatchRestApiCall({
+                  method: 'GET',
+                  url: `/api/products${params.toString() ? `?${params.toString()}` : ''}`,
+                  authRole: 'none',
+                  sourceUi: 'CategoryBar.tsx',
+                });
+              }}
               dealsOnly={dealsOnly}
-              setDealsOnly={setDealsOnly}
+              setDealsOnly={(checked) => {
+                setDealsOnly(checked);
+                const params = new URLSearchParams();
+                if (selectedCategory !== 'all') params.set('category', selectedCategory);
+                if (inStockOnly) params.set('inStock', 'true');
+                if (checked) params.set('dealsOnly', 'true');
+                dispatchRestApiCall({
+                  method: 'GET',
+                  url: `/api/products${params.toString() ? `?${params.toString()}` : ''}`,
+                  authRole: 'none',
+                  sourceUi: 'CategoryBar.tsx',
+                });
+              }}
               sortBy={sortBy}
-              setSortBy={setSortBy}
+              setSortBy={(nextSort) => {
+                setSortBy(nextSort);
+                dispatchRestApiCall({
+                  method: 'GET',
+                  url: `/api/products?sort=${nextSort}`,
+                  authRole: 'none',
+                  sourceUi: 'CategoryBar.tsx',
+                });
+              }}
               totalProductsCount={filteredProducts.length}
             />
 
@@ -1175,14 +1994,24 @@ export default function App() {
               cart={cart}
               onAddToCart={handleAddToCart}
               onUpdateCartQuantity={handleUpdateCartQuantity}
-              onOpenProductDetail={(prod) => setSelectedProductForModal(prod)}
+              onOpenProductDetail={(prod) =>
+                handleOpenProductDetailLogged(prod, 'ProductGrid.tsx')
+              }
               onResetFilters={() => {
                 setSelectedCategory('all');
                 setSearchQuery('');
                 setInStockOnly(false);
                 setDealsOnly(false);
                 setSortBy('popular');
+                dispatchRestApiCall({
+                  method: 'GET',
+                  url: '/api/products',
+                  authRole: 'none',
+                  sourceUi: 'ProductGrid.tsx',
+                });
+                logUiInteraction('RESET_FILTERS', 'รีเซ็ตตัวกรองสินค้าทั้งหมด', 'ProductGrid.tsx');
               }}
+              onUiInteraction={logUiInteraction}
             />
           </div>
         )}
@@ -1199,9 +2028,12 @@ export default function App() {
             onClaimAndApplyCoupon={handleClaimAndApplyCoupon}
             onAddToCart={handleAddToCart}
             onUpdateCartQuantity={handleUpdateCartQuantity}
-            onOpenProductDetail={(prod) => setSelectedProductForModal(prod)}
+            onOpenProductDetail={(prod) =>
+              handleOpenProductDetailLogged(prod, 'PromoMenuView.tsx')
+            }
             onApplyProductPromoOffer={handleApplyProductPromoOffer}
-            onBackToShop={() => setActiveView('shop')}
+            onBackToShop={() => handleNavigateView('shop', 'PromoMenuView.tsx')}
+            onUiInteraction={logUiInteraction}
           />
         )}
 
@@ -1209,9 +2041,9 @@ export default function App() {
         {activeView === 'orders' && (
           <OrderHistoryModal
             isOpen={true}
-            onClose={() => setActiveView('shop')}
+            onClose={() => handleNavigateView('shop', 'OrderHistoryModal.tsx')}
             orders={orders}
-            onOpenShop={() => setActiveView('shop')}
+            onOpenShop={() => handleNavigateView('shop', 'OrderHistoryModal.tsx')}
             onAdvanceOrderStep={handleAdvanceOrderStep}
             onResetOrderTracking={handleResetOrderTracking}
             isInlineView={true}
@@ -1234,8 +2066,10 @@ export default function App() {
             onAdjustStock={handleAdjustStock}
             onSetStock={handleSetStock}
             onResetAllStocks={handleResetAllStocks}
-            onSwitchToShop={() => setActiveView('shop')}
+            onSwitchToShop={() => handleNavigateView('shop', 'InventoryDashboard.tsx')}
           />
+        )}
+          </>
         )}
       </main>
 
@@ -1243,7 +2077,16 @@ export default function App() {
       <ProductDetailModal
         product={selectedProductForModal}
         isOpen={Boolean(selectedProductForModal)}
-        onClose={() => setSelectedProductForModal(null)}
+        onClose={() => {
+          if (selectedProductForModal) {
+            logUiInteraction(
+              'CLOSE_MODAL',
+              `ปิดรายละเอียดสินค้า: ${selectedProductForModal.name}`,
+              'ProductDetailModal.tsx'
+            );
+          }
+          setSelectedProductForModal(null);
+        }}
         productsMap={productsMap}
         currentBranch={currentBranch}
         branchStock={currentStock}
@@ -1264,7 +2107,10 @@ export default function App() {
       {/* Detailed Address, Map & Delivery Schedule Modal */}
       <AddressModal
         isOpen={isAddressModalOpen}
-        onClose={() => setIsAddressModalOpen(false)}
+        onClose={() => {
+          logUiInteraction('CLOSE_MODAL', 'ปิดหน้าต่างที่อยู่และแผนที่', 'AddressModal.tsx');
+          setIsAddressModalOpen(false);
+        }}
         currentAddress={currentAddress}
         savedAddresses={savedAddresses}
         branches={branches}
@@ -1272,6 +2118,17 @@ export default function App() {
         deliverySchedule={deliverySchedule}
         onUpdateSchedule={(sched) => {
           setDeliverySchedule(sched);
+          dispatchRestApiCall({
+            method: 'PATCH',
+            url: '/api/cart/schedule',
+            authRole: 'user',
+            body: {
+              mode: sched.mode,
+              slotLabel: sched.slotLabel,
+              heatingPreference: sched.heatingPreference,
+            },
+            sourceUi: 'AddressModal.tsx',
+          });
           showToast(`ตั้งเวลาจัดส่งเป็น "${sched.slotLabel}" เรียบร้อย`);
         }}
         onSelectAddress={handleSelectAddress}
@@ -1288,7 +2145,10 @@ export default function App() {
       {/* Cart Drawer */}
       <CartDrawer
         isOpen={isCartDrawerOpen}
-        onClose={() => setIsCartDrawerOpen(false)}
+        onClose={() => {
+          logUiInteraction('CLOSE_CART', 'ปิดตะกร้าสินค้า', 'CartDrawer.tsx');
+          setIsCartDrawerOpen(false);
+        }}
         cart={cart}
         productsMap={productsMap}
         branchStock={currentStock}
@@ -1304,14 +2164,32 @@ export default function App() {
         onCheckout={handleCheckout}
         onOpenAddressModal={() => {
           setIsCartDrawerOpen(false);
+          dispatchRestApiCall({
+            method: 'GET',
+            url: '/api/addresses',
+            authRole: 'user',
+            sourceUi: 'CartDrawer.tsx',
+          });
           setIsAddressModalOpen(true);
+        }}
+        onPreferenceChange={(prefs) => {
+          dispatchRestApiCall({
+            method: 'PATCH',
+            url: '/api/cart/preferences',
+            authRole: 'user',
+            body: prefs,
+            sourceUi: 'CartDrawer.tsx',
+          });
         }}
       />
 
       {/* Audit Comparison Modal */}
       <AuditComparisonModal
         isOpen={isAuditModalOpen}
-        onClose={() => setIsAuditModalOpen(false)}
+        onClose={() => {
+          logUiInteraction('CLOSE_MODAL', 'ปิดหน้าต่างสรุประบบ Audit', 'AuditComparisonModal.tsx');
+          setIsAuditModalOpen(false);
+        }}
       />
 
       {/* Clean Footer */}

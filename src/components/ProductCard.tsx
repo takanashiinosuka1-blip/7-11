@@ -27,7 +27,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const topPromo = product.relatedPromos?.[0];
 
   return (
-    <article className="taste-card w-[200px] sm:w-[224px] shrink-0 snap-start bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col group select-none">
+    <article className="taste-card w-[205px] sm:w-[228px] shrink-0 snap-start bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col group select-none">
       {/* Product Photo with Direct Visual Promo Overlay */}
       <div
         onClick={() => onOpenProductDetail(product)}
@@ -86,24 +86,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({
                   </span>
                 </div>
                 <div className="min-w-0 flex-1 leading-tight">
-                  <span className="block text-[9px] font-bold text-amber-300 truncate">
+                  <span className="block text-[9px] font-bold text-amber-300 truncate whitespace-nowrap">
                     {topPromo.badge}
                   </span>
-                  <span className="block text-[11px] font-extrabold text-white truncate tabular-nums">
+                  <span className="block text-[11px] font-extrabold text-white truncate whitespace-nowrap tabular-nums">
                     คู่กันลด ฿{topPromo.extraDiscount}
                   </span>
                 </div>
               </div>
             ) : (
-              <div className="bg-[#EE3124] text-white rounded-lg px-2 py-1.5 flex items-center gap-2">
+              <div className="bg-[#EA580C] text-white rounded-lg px-2 py-1.5 flex items-center gap-2">
                 <span className="w-6 h-6 rounded-md bg-amber-300 text-slate-950 flex items-center justify-center shrink-0 font-black text-[11px]">
                   %
                 </span>
                 <div className="min-w-0 leading-tight">
-                  <span className="block text-[9px] font-bold text-amber-200 truncate">
+                  <span className="block text-[9px] font-bold text-amber-200 truncate whitespace-nowrap">
                     {topPromo.badge}
                   </span>
-                  <span className="block text-[11px] font-extrabold text-white truncate tabular-nums">
+                  <span className="block text-[11px] font-extrabold text-white truncate whitespace-nowrap tabular-nums">
                     {topPromo.targetQuantity && topPromo.targetQuantity > 1
                       ? `ซื้อ ${topPromo.targetQuantity} ลด ฿${topPromo.extraDiscount}`
                       : `ลดเพิ่ม ฿${topPromo.extraDiscount}`}
@@ -115,16 +115,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         )}
       </div>
 
-      {/* Minimal Card Footer: 1-Line Title, Price & Add Action */}
-      <div className="p-3 flex-1 flex flex-col justify-between gap-2">
+      {/* Minimal Card Footer: 1-Line Title, Price & Accessible Touch Target Action */}
+      <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
         <h3
           onClick={() => onOpenProductDetail(product)}
-          className="font-semibold text-sm text-slate-900 line-clamp-1 group-hover:text-[#007A3D] transition-colors cursor-pointer"
+          className="font-semibold text-sm text-slate-900 line-clamp-1 group-hover:text-[#059669] transition-colors cursor-pointer"
         >
           {product.name}
         </h3>
 
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex items-center justify-between gap-2">
           <div
             onClick={() => onOpenProductDetail(product)}
             className="flex items-baseline gap-1.5 cursor-pointer"
@@ -133,27 +133,27 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               ฿{product.price}
             </span>
             {product.originalPrice && (
-              <span className="text-xs text-slate-400 line-through tabular-nums">
+              <span className="text-xs text-slate-500 line-through tabular-nums">
                 ฿{product.originalPrice}
               </span>
             )}
           </div>
 
           {isOutOfStock ? (
-            <span className="px-2.5 py-1.5 bg-slate-100 text-slate-500 rounded-lg text-xs font-semibold">
+            <span className="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-semibold">
               สินค้าหมด
             </span>
           ) : cartQuantity > 0 ? (
-            <div className="flex items-center gap-1 bg-slate-100 rounded-lg p-0.5">
+            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg p-1">
               <button
                 type="button"
                 onClick={() => onUpdateCartQuantity(product.id, cartQuantity - 1)}
-                className="taste-btn w-7 h-7 rounded-md bg-white text-slate-800 hover:bg-slate-50 flex items-center justify-center"
+                className="taste-btn w-8 h-8 rounded-md bg-white text-slate-900 hover:bg-slate-100 flex items-center justify-center border border-slate-200"
                 aria-label={`ลดจำนวน ${product.name}`}
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
-              <span className="text-xs font-bold text-slate-900 w-5 text-center tabular-nums">
+              <span className="text-xs font-bold text-slate-900 min-w-4 text-center tabular-nums">
                 {cartQuantity}
               </span>
               <button
@@ -164,10 +164,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
                   }
                 }}
                 disabled={isMaxInCart}
-                className={`taste-btn w-7 h-7 rounded-md flex items-center justify-center ${
+                className={`taste-btn w-8 h-8 rounded-md flex items-center justify-center ${
                   isMaxInCart
-                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                    : 'bg-[#007A3D] text-white hover:bg-[#006834]'
+                    ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                    : 'bg-[#059669] text-white hover:bg-[#047857]'
                 }`}
                 aria-label={`เพิ่มจำนวน ${product.name}`}
               >
@@ -178,7 +178,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             <button
               type="button"
               onClick={() => onAddToCart(product)}
-              className="taste-btn w-9 h-9 rounded-lg bg-[#007A3D] hover:bg-[#006834] text-white flex items-center justify-center"
+              className="taste-btn w-9 h-9 rounded-lg bg-[#059669] hover:bg-[#047857] text-white flex items-center justify-center"
               aria-label={`เพิ่ม ${product.name} ลงตะกร้า`}
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />

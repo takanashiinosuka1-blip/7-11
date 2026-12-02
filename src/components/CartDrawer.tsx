@@ -47,6 +47,7 @@ interface CartDrawerProps {
     mStampsUsed: number
   ) => void;
   onOpenAddressModal: () => void;
+  onPreferenceChange?: (prefs: { paymentMethod?: string; useMStamps?: boolean }) => void;
 }
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
@@ -62,15 +63,17 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   couponDiscount,
   mStampCount,
   onUpdateQuantity,
+  onClearCart,
   onCheckout,
   onOpenAddressModal,
+  onPreferenceChange,
 }) => {
-  if (!isOpen) return null;
-
   const [useMStamps, setUseMStamps] = useState(false);
   const [selectedPayment, setSelectedPayment] = useState<
     'promptpay' | 'truemoney' | 'cod' | 'credit_card'
   >('promptpay');
+
+  if (!isOpen) return null;
 
   const stampDiscount = useMStamps ? Math.min(20, mStampCount * 3) : 0;
   const stampsToDeduct = useMStamps ? Math.min(mStampCount, 6) : 0;
@@ -115,13 +118,26 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-600 flex items-center justify-center transition-colors"
-            aria-label="ปิดตะกร้า"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {cart.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearCart}
+                className="px-2 py-1.5 rounded-lg text-[11px] font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-1 transition-colors"
+                aria-label="ล้างสินค้าในตะกร้า"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ล้างตะกร้า</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="w-8 h-8 rounded-lg hover:bg-slate-200 text-slate-400 hover:text-slate-600 flex items-center justify-center transition-colors"
+              aria-label="ปิดตะกร้า"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Free Delivery Progress */}
@@ -301,7 +317,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 <input
                   type="checkbox"
                   checked={useMStamps}
-                  onChange={(e) => setUseMStamps(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setUseMStamps(checked);
+                    onPreferenceChange?.({ useMStamps: checked });
+                  }}
                   className="rounded text-amber-600 focus:ring-amber-500 h-4 w-4"
                 />
               </div>
@@ -315,7 +335,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <div className="grid grid-cols-4 gap-1.5 text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setSelectedPayment('promptpay')}
+                  onClick={() => {
+                    setSelectedPayment('promptpay');
+                    onPreferenceChange?.({ paymentMethod: 'promptpay' });
+                  }}
                   className={`p-2 rounded-lg border text-center flex flex-col items-center gap-1 transition-colors ${
                     selectedPayment === 'promptpay'
                       ? 'border-[#007A3D] bg-emerald-50 text-emerald-900 font-bold'
@@ -327,7 +350,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedPayment('truemoney')}
+                  onClick={() => {
+                    setSelectedPayment('truemoney');
+                    onPreferenceChange?.({ paymentMethod: 'truemoney' });
+                  }}
                   className={`p-2 rounded-lg border text-center flex flex-col items-center gap-1 transition-colors ${
                     selectedPayment === 'truemoney'
                       ? 'border-[#007A3D] bg-emerald-50 text-emerald-900 font-bold'
@@ -339,7 +365,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedPayment('cod')}
+                  onClick={() => {
+                    setSelectedPayment('cod');
+                    onPreferenceChange?.({ paymentMethod: 'cod' });
+                  }}
                   className={`p-2 rounded-lg border text-center flex flex-col items-center gap-1 transition-colors ${
                     selectedPayment === 'cod'
                       ? 'border-[#007A3D] bg-emerald-50 text-emerald-900 font-bold'
@@ -351,7 +380,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedPayment('credit_card')}
+                  onClick={() => {
+                    setSelectedPayment('credit_card');
+                    onPreferenceChange?.({ paymentMethod: 'credit_card' });
+                  }}
                   className={`p-2 rounded-lg border text-center flex flex-col items-center gap-1 transition-colors ${
                     selectedPayment === 'credit_card'
                       ? 'border-[#007A3D] bg-emerald-50 text-emerald-900 font-bold'

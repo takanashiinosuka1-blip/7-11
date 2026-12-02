@@ -12,6 +12,7 @@ interface PromoShowcaseProps {
   activeCouponCode: string | null;
   onClaimAndApplyCoupon: (code: string, discountAmount: number, title: string) => void;
   onFilterByPromoCategory: (category?: string) => void;
+  onUiInteraction?: (action: string, target: string, component?: string) => void;
 }
 
 export const PromoShowcase: React.FC<PromoShowcaseProps> = ({
@@ -19,10 +20,16 @@ export const PromoShowcase: React.FC<PromoShowcaseProps> = ({
   activeCouponCode,
   onClaimAndApplyCoupon,
   onFilterByPromoCategory,
+  onUiInteraction,
 }) => {
   const railRef = useRef<HTMLDivElement>(null);
 
   const handleScroll = (dir: 'left' | 'right') => {
+    onUiInteraction?.(
+      'SCROLL_PROMO_RAIL',
+      dir === 'left' ? 'เลื่อนแถบแคมเปญซ้าย' : 'เลื่อนแถบแคมเปญขวา',
+      'PromoShowcase.tsx'
+    );
     if (!railRef.current) return;
     railRef.current.scrollBy({
       left: dir === 'left' ? -360 : 360,

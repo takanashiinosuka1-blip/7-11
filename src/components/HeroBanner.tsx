@@ -14,6 +14,7 @@ interface HeroBannerProps {
   onAddPromoSlideToCart: (slide: SlideAdBannerItem) => void;
   onOpenPromoMenu: () => void;
   onOpenProductDetail: (product: Product) => void;
+  onSlideChange?: (slideNumber: number, direction: 'prev' | 'next', title: string) => void;
 }
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
@@ -22,6 +23,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   onAddPromoSlideToCart,
   onOpenPromoMenu,
   onOpenProductDetail,
+  onSlideChange,
 }) => {
   const [currentIndex, setCurrentIndex] = useState(0);
 
@@ -29,11 +31,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const activeSlide = slides[currentIndex] || slides[0];
 
   const handlePrev = () => {
-    setCurrentIndex((prev) => (prev - 1 + slides.length) % slides.length);
+    const nextIdx = (currentIndex - 1 + slides.length) % slides.length;
+    setCurrentIndex(nextIdx);
+    onSlideChange?.(nextIdx + 1, 'prev', slides[nextIdx]?.title || '');
   };
 
   const handleNext = () => {
-    setCurrentIndex((prev) => (prev + 1) % slides.length);
+    const nextIdx = (currentIndex + 1) % slides.length;
+    setCurrentIndex(nextIdx);
+    onSlideChange?.(nextIdx + 1, 'next', slides[nextIdx]?.title || '');
   };
 
   const mainProduct = productsMap?.[activeSlide.productId];
@@ -45,7 +51,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const bundleStock = activeSlide.bundleProductId
     ? currentStock?.stock?.[activeSlide.bundleProductId] ?? 0
     : 99;
-  const isAvailable = mainStock > 0 && bundleStock > 0;
+  const isAvailable = Boolean(mainProduct) && mainStock > 0 && bundleStock > 0;
 
   return (
     <section
